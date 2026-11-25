@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
-import { CheckCircle, Plus, X, Search, Trash2 } from 'lucide-react'
+import { CheckCircle, Plus, X, Search, Trash2, Pencil } from 'lucide-react'
 
 type MetodoPago = 'efectivo' | 'transferencia' | 'tarjeta'
 
@@ -71,6 +71,79 @@ export default function AdminVentasPage() {
   const searchRef = useRef<HTMLDivElement>(null)
 
   const [cashDiscount, setCashDiscount] = useState(15)
+
+  // Editar / eliminar ventas
+  const [editing, setEditing] = useState<DBSale | null>(null)
+  const [editForm, setEditForm] = useState({ customer_name: '', payment_method: 'efectivo' as MetodoPago, size: '', quantity: 1, unit_price: 0 })
+  const [deleting, setDeleting] = useState<DBSale | null>(null)
+  const [actionBusy, setActionBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  async function refreshProducts() {
+    const data = await fetch('/api/products').then(r => r.json()).catch(() => null)
+    if (Array.isArray(data)) {
+      setProducts(data.map((p: DBProduct) => ({ id: p.id, name: p.name, price: p.price, sizes: p.sizes, stock: p.stock ?? {} })))
+    }
+  }
+
+  function openEdit(v: DBSale) {
+    setEditing(v)
+    setActionError(null)
+    setEditForm({ customer_name: v.customer_name, payment_method: v.payment_method, size: v.size, quantity: v.quantity, unit_price: v.unit_price })
+  }
+
+  const editProduct = editing?.product_id ? products.find(p => p.id === editing.product_id) : undefined
+  const editSizes = editing
+    ? (editProduct && !editProduct.sizes.includes(editing.size) ? [editing.size, ...editProduct.sizes] : editProduct?.sizes ?? [editing.size])
+    : []
+  // Stock disponible para la edición: stock actual + lo que esta venta ya tenía tomado de ese talle
+  const editStockBase = editForm.size ? editProduct?.stock?.[editForm.size] : undefined
+  const editStockDisponible = editStockBase === undefined
+    ? undefined
+    : editStockBase + (editing && editForm.size === editing.size ? editing.quantity : 0)
+
+  async function handleEditSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editing) return
+    if (editStockDisponible !== undefined && editForm.quantity > editStockDisponible) {
+      setActionError(`No hay stock suficiente en talle ${editForm.size}. Disponible: ${editStockDisponible}.`)
+      return
+    }
+    setActionBusy(true)
+    setActionError(null)
+    const res = await fetch(`/api/sales/${editing.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(editForm),
+    })
+    if (res.ok) {
+      const updated = await res.json() as DBSale
+      setVentas(prev => prev.map(v => v.id === updated.id ? updated : v))
+      setEditing(null)
+      refreshProducts()
+    } else {
+      const data = await res.json().catch(() => null)
+      setActionError(data?.error ?? 'No se pudo guardar la venta')
+    }
+    setActionBusy(false)
+  }
+
+  async function handleDelete() {
+    if (!deleting) return
+    setActionBusy(true)
+    setActionError(null)
+    const res = await fetch(`/api/sales/${deleting.id}`, { method: 'DELETE' })
+    if (res.ok) {
+      const deletedId = deleting.id
+      setVentas(prev => prev.filter(v => v.id !== deletedId))
+      setDeleting(null)
+      refreshProducts()
+    } else {
+      const data = await res.json().catch(() => null)
+      setActionError(data?.error ?? 'No se pudo eliminar la venta')
+    }
+    setActionBusy(false)
+  }
 
   useEffect(() => {
     Promise.all([
@@ -216,6 +289,121 @@ export default function AdminVentasPage() {
                 className="rounded-lg bg-[#0f0f0f] px-4 py-2 text-xs font-semibold tracking-wider text-white hover:bg-gray-800 transition-colors"
               >
                 Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: editar venta */}
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !actionBusy && setEditing(null)}>
+          <form onSubmit={handleEditSubmit} className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-5 flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-gray-900">Editar venta</h3>
+                <p className="mt-0.5 text-xs text-gray-400">{editing.product_name} · <span className="font-mono">{editing.id.slice(0, 8)}</span></p>
+              </div>
+              <button type="button" onClick={() => setEditing(null)} disabled={actionBusy} className="flex h-8 w-8 items-center justify-center rounded-md text-gray-400 hover:bg-gray-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className={labelClass}>Cliente</label>
+                <input value={editForm.customer_name} onChange={(e) => setEditForm({ ...editForm, customer_name: e.target.value })} className={inputClass} required />
+              </div>
+
+              <div>
+                <label className={labelClass}>Método de pago</label>
+                <div className="flex flex-wrap gap-2">
+                  {(Object.keys(metodoLabels) as MetodoPago[]).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setEditForm({ ...editForm, payment_method: m })}
+                      className={`rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
+                        editForm.payment_method === m ? 'border-black bg-black text-white' : 'border-gray-200 bg-white text-gray-600 hover:border-gray-400'
+                      }`}
+                    >
+                      {metodoLabels[m]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className={labelClass}>Talle</label>
+                  <select value={editForm.size} onChange={(e) => setEditForm({ ...editForm, size: e.target.value })} className={inputClass}>
+                    {editSizes.map((s) => <option key={s} value={s}>{s}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className={labelClass}>Cantidad</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editForm.quantity}
+                    onChange={(e) => setEditForm({ ...editForm, quantity: Math.max(1, parseInt(e.target.value) || 1) })}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label className={labelClass}>Precio u. ($)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editForm.unit_price}
+                    onChange={(e) => setEditForm({ ...editForm, unit_price: parseInt(e.target.value) || 0 })}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+              {editStockDisponible !== undefined && (
+                <p className={`-mt-2 text-[11px] ${editForm.quantity > editStockDisponible ? 'text-red-500' : 'text-gray-400'}`}>
+                  {editStockDisponible} disponible{editStockDisponible === 1 ? '' : 's'} en talle {editForm.size} (contando esta venta)
+                </p>
+              )}
+
+              <div className="flex items-center justify-between rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-gray-500">Total</p>
+                <p className="text-lg font-bold text-gray-900">${(editForm.unit_price * editForm.quantity).toLocaleString('es-AR')}</p>
+              </div>
+
+              {actionError && <p className="text-sm text-red-600">{actionError}</p>}
+            </div>
+
+            <div className="mt-6 flex justify-end gap-3">
+              <button type="button" onClick={() => setEditing(null)} disabled={actionBusy} className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:border-gray-400">
+                Cancelar
+              </button>
+              <button type="submit" disabled={actionBusy || !editForm.customer_name.trim()} className="rounded-lg bg-[#0f0f0f] px-4 py-2 text-xs font-semibold tracking-wider text-white hover:bg-gray-800 disabled:opacity-40">
+                {actionBusy ? 'Guardando...' : 'Guardar cambios'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: eliminar venta */}
+      {deleting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !actionBusy && setDeleting(null)}>
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="text-base font-bold text-gray-900">¿Eliminar esta venta?</h3>
+            <p className="mt-2 text-sm text-gray-600">
+              {deleting.customer_name} · {deleting.product_name} (talle {deleting.size}) ×{deleting.quantity} ·{' '}
+              <strong>${deleting.total.toLocaleString('es-AR')}</strong>
+            </p>
+            <p className="mt-2 text-xs text-gray-400">Las unidades vuelven al stock. Esta acción no se puede deshacer.</p>
+            {actionError && <p className="mt-3 text-sm text-red-600">{actionError}</p>}
+            <div className="mt-5 flex justify-end gap-3">
+              <button type="button" onClick={() => setDeleting(null)} disabled={actionBusy} className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-xs font-semibold text-gray-700 hover:border-gray-400">
+                Cancelar
+              </button>
+              <button type="button" onClick={handleDelete} disabled={actionBusy} className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold tracking-wider text-white hover:bg-red-700 disabled:opacity-40">
+                {actionBusy ? 'Eliminando...' : 'Eliminar'}
               </button>
             </div>
           </div>
@@ -520,6 +708,14 @@ export default function AdminVentasPage() {
                     <p className="text-xs text-gray-400">{new Date(v.created_at).toLocaleDateString('es-AR')}</p>
                     <p className="text-sm font-bold text-gray-900">${v.total.toLocaleString('es-AR')}</p>
                   </div>
+                  <div className="flex justify-end gap-2 pt-1">
+                    <button type="button" onClick={() => openEdit(v)} className="flex items-center gap-1.5 rounded-md border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:border-gray-400">
+                      <Pencil className="h-3.5 w-3.5" /> Editar
+                    </button>
+                    <button type="button" onClick={() => { setActionError(null); setDeleting(v) }} className="flex items-center gap-1.5 rounded-md border border-red-200 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50">
+                      <Trash2 className="h-3.5 w-3.5" /> Eliminar
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -536,6 +732,7 @@ export default function AdminVentasPage() {
                     <th className="px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">Total</th>
                     <th className="px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">Pago</th>
                     <th className="px-5 py-3 text-left text-[11px] font-semibold uppercase tracking-wider text-gray-400">Fecha</th>
+                    <th className="px-5 py-3 text-right text-[11px] font-semibold uppercase tracking-wider text-gray-400">Acciones</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
@@ -556,6 +753,16 @@ export default function AdminVentasPage() {
                       </td>
                       <td className="px-5 py-3.5 text-xs text-gray-400">
                         {new Date(v.created_at).toLocaleDateString('es-AR')}
+                      </td>
+                      <td className="px-5 py-3.5">
+                        <div className="flex justify-end gap-1">
+                          <button type="button" onClick={() => openEdit(v)} title="Editar venta" className="flex h-8 w-8 items-center justify-center rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-700 transition-colors">
+                            <Pencil className="h-4 w-4" />
+                          </button>
+                          <button type="button" onClick={() => { setActionError(null); setDeleting(v) }} title="Eliminar venta" className="flex h-8 w-8 items-center justify-center rounded-md text-gray-400 hover:bg-red-50 hover:text-red-500 transition-colors">
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
