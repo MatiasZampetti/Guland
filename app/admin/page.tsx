@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { DollarSign, ShoppingCart, TrendingUp, ArrowUpRight } from 'lucide-react'
+import { connection } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 
 const MONTH_NAMES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
@@ -19,6 +20,8 @@ function pieSlicePath(startAngle: number, endAngle: number) {
 }
 
 export default async function AdminPage() {
+  // Sin esto Next prerenderiza la página en el build y los números quedan congelados al día del deploy
+  await connection()
   const admin = createAdminClient()
 
   const [{ data: orders }, { data: sales }, { data: products }, { data: categories }] = await Promise.all([
