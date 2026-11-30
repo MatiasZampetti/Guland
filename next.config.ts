@@ -11,7 +11,12 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   images: {
-    unoptimized: true,
+    // Loader propio: sirve versiones pre-generadas (400/800/1600) desde Supabase Storage.
+    // No usa el optimizador de Vercel, así que no consume su cuota de transformaciones.
+    loader: 'custom',
+    loaderFile: './lib/image-loader.ts',
+    deviceSizes: [400, 800, 1600],
+    imageSizes: [200],
     remotePatterns: [
       {
         protocol: 'https',

@@ -2,6 +2,7 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { requireAdmin } from '@/lib/supabase/require-admin'
 import { NextResponse } from 'next/server'
 import sharp from 'sharp'
+import { IMAGE_VARIANTS } from '@/lib/image-variants'
 
 export async function POST(request: Request) {
   const { error: authError } = await requireAdmin()
@@ -15,32 +16,43 @@ export async function POST(request: Request) {
 
   const inputBuffer = Buffer.from(await file.arrayBuffer())
 
-  // Redimensionamos a un máximo razonable y convertimos a WebP para bajar el peso.
-  // Si sharp no puede procesar el archivo (formato no soportado), subimos el original.
-  let body: Buffer = inputBuffer
-  let contentType = file.type
-  let ext = file.name.split('.').pop() ?? 'bin'
+  // Generamos 3 versiones WebP (400/800/1600). lib/image-loader.ts elige la que
+  // corresponde a cada pantalla, así no se descarga la foto grande en las miniaturas.
+  let variants: { width: number; body: Buffer }[]
   try {
-    body = await sharp(inputBuffer)
-      .rotate() // respeta la orientación EXIF
-      .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 80 })
-      .toBuffer()
-    contentType = 'image/webp'
-    ext = 'webp'
+    variants = await Promise.all(
+      IMAGE_VARIANTS.map(async (width) => ({
+        width,
+        body: await sharp(inputBuffer)
+          .rotate() // respeta la orientación EXIF
+          .resize({ width, height: width, fit: 'inside', withoutEnlargement: true })
+          .webp({ quality: 80 })
+          .toBuffer(),
+      }))
+    )
   } catch {
-    // fallback: se sube el archivo tal cual
+    return NextResponse.json(
+      { error: 'Formato de imagen no soportado. Subí JPG, PNG o WEBP.' },
+      { status: 400 }
+    )
   }
 
-  const fileName = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
+  const baseName = `${Date.now()}-${Math.random().toString(36).slice(2)}`
 
   const admin = createAdminClient()
-  const { error } = await admin.storage
-    .from(bucket)
-    .upload(fileName, body, { contentType, upsert: false })
+  for (const { width, body } of variants) {
+    const { error } = await admin.storage
+      .from(bucket)
+      .upload(`${baseName}-${width}.webp`, body, {
+        contentType: 'image/webp',
+        // El nombre es único y nunca se sobrescribe: el navegador/CDN puede cachearla 1 año.
+        cacheControl: '31536000',
+        upsert: false,
+      })
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  }
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-
-  const { data: { publicUrl } } = admin.storage.from(bucket).getPublicUrl(fileName)
+  // En la base se guarda la versión grande; el loader deriva las otras desde esta URL.
+  const { data: { publicUrl } } = admin.storage.from(bucket).getPublicUrl(`${baseName}-1600.webp`)
   return NextResponse.json({ url: publicUrl }, { status: 201 })
 }
